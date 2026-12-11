@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600" viewBox="0 0 120 80">
+<!-- 台湾使用的旗帜：红底，左上四分之一蓝底，白日十二道光芒（几何取自维基共享资源公有领域文件） -->
+<path fill="#FE0000" d="M0,0 H120 V80 H0 Z"/>
+<path fill="#000095" d="M0,0 H60 V40 H0 Z"/>
+<path fill="#FFFFFF" d="M30,5 L34,20 L30,35 L26,20 Z M15,20 L30,24 L45,20 L30,16 Z"/>
+<path fill="#FFFFFF" transform="rotate(30 30 20)" d="M30,5 L34,20 L30,35 L26,20 Z M15,20 L30,24 L45,20 L30,16 Z"/>
+<path fill="#FFFFFF" transform="rotate(60 30 20)" d="M30,5 L34,20 L30,35 L26,20 Z M15,20 L30,24 L45,20 L30,16 Z"/>
+<circle cx="30" cy="20" r="8" fill="#FFFFFF" stroke="#000095" stroke-width="1"/>
+</svg>

@@ -1,0 +1,34 @@
+# ---- 构建产物 ----
+build/
+out/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+CMakeUserPresets.json
+*.o
+*.obj
+
+# ---- 部署目录 ----
+# exe + Qt DLL + 历史备份，59MB，不进仓库；发版走 Releases
+deploy/
+
+# ---- 备份 ----
+*.bak
+*.7z
+src_backup_*/
+
+# ---- IDE ----
+.vs/
+.vscode/
+*.user
+*.sln
+*.vcxproj
+*.vcxproj.*
+
+# ---- 日志 ----
+*.log
+
+# ---- 系统 ----
+Thumbs.db
+desktop.ini
+.DS_Store
