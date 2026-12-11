@@ -35,13 +35,17 @@ jobs:
         shell: bash
         run: |
           set -e
-          CAND=$(ls -d "$QT_ROOT_DIR"/../Tools/mingw*_64/bin 2>/dev/null | head -1 || true)
+          CAND=""
+          for ROOT in "$QT_ROOT_DIR/../.." "$QT_ROOT_DIR/.." "$RUNNER_WORKSPACE" "/c/Qt" "$HOME/Qt"; do
+            [ -d "$ROOT" ] || continue
+            FOUND=$(find "$ROOT" -maxdepth 4 -type f -name 'g++.exe' 2>/dev/null | head -1 || true)
+            if [ -n "$FOUND" ]; then CAND=$(dirname "$FOUND"); break; fi
+          done
           if [ -z "$CAND" ]; then
-            CAND=$(ls -d /c/Qt/Tools/mingw*_64/bin 2>/dev/null | head -1 || true)
-          fi
-          if [ -z "$CAND" ]; then
-            echo "::error::找不到 MinGW 工具链，检查 install-qt-action 的 tools 参数"
-            ls -d "$QT_ROOT_DIR"/.. 2>/dev/null || true
+            echo "::error::找不到 g++.exe，MinGW 工具链没装上"
+            echo "QT_ROOT_DIR=$QT_ROOT_DIR"
+            echo "RUNNER_WORKSPACE=$RUNNER_WORKSPACE"
+            find "$QT_ROOT_DIR/../.." -maxdepth 3 -type d 2>/dev/null | head -40
             exit 1
           fi
           echo "MinGW bin: $CAND"
