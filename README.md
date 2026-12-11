@@ -3,6 +3,30 @@
 Python/Tkinter 版墨水时钟的 C++ Qt6 移植版：无边框、置顶、背景透明的桌面时钟，
 文字颜色与窗口不透明度根据桌面背景自动调节。
 
+## 构建
+
+需要 **Qt 6.10.1（MinGW 13.1 64-bit）**、CMake ≥ 3.21、Ninja。
+
+```bash
+# 1. 装 Qt 和 MinGW（用 aqtinstall，不用装 Qt 在线安装器）
+pip install aqtinstall
+aqt install-qt windows desktop 6.10.1 win64_mingw -O D:/Qt
+aqt install-tool windows desktop tools_mingw1310 -O D:/Qt
+
+# 2. 配置 + 编译
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+
+# 3. 打成能直接双击运行的目录（把 Qt 的 DLL 拷进去）
+mkdir package && cp build/SchoolClock.exe package/
+windeployqt --release --no-translations package/SchoolClock.exe
+```
+
+产物是 `package/`，整个目录拷到没有装 Qt 的机器上也能跑。
+
+每次 push 到 `main`，GitHub Actions 会用同一套工具链从头编译一遍，编不过会在
+Actions 页面标红；产物在该次运行的 Artifacts 里下载。打 `v*` 标签会自动发 Release。
+
 ## 功能
 
 程序由两个独立顶层窗口组成：

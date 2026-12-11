@@ -1,0 +1,96 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Windows x64 / MinGW 13.1 / Qt 6.10.1
+    runs-on: windows-latest
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Qt 6.10.1 + MinGW 13.1
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.10.1"
+          arch: "win64_mingw"
+          tools: "tools_mingw1310"
+          cache: true
+
+      - name: 把 MinGW 加进 PATH
+        shell: bash
+        run: |
+          set -e
+          CAND=$(ls -d "$QT_ROOT_DIR"/../Tools/mingw*_64/bin 2>/dev/null | head -1 || true)
+          if [ -z "$CAND" ]; then
+            CAND=$(ls -d /c/Qt/Tools/mingw*_64/bin 2>/dev/null | head -1 || true)
+          fi
+          if [ -z "$CAND" ]; then
+            echo "::error::找不到 MinGW 工具链，检查 install-qt-action 的 tools 参数"
+            ls -d "$QT_ROOT_DIR"/.. 2>/dev/null || true
+            exit 1
+          fi
+          echo "MinGW bin: $CAND"
+          echo "$(cygpath -w "$CAND")" >> "$GITHUB_PATH"
+
+      - name: 确认工具链
+        shell: bash
+        run: |
+          g++ --version | head -1
+          cmake --version | head -1
+          ninja --version
+          echo "Qt: $QT_ROOT_DIR"
+
+      - name: 配置
+        shell: bash
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=g++
+
+      - name: 编译
+        shell: bash
+        run: cmake --build build --parallel
+
+      - name: 打包成可运行目录
+        shell: bash
+        run: |
+          mkdir -p package
+          cp build/SchoolClock.exe package/
+          windeployqt --release --no-translations package/SchoolClock.exe
+          ls -lh package/
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: SchoolClock-windows-x64
+          path: package/
+          retention-days: 30
+
+      - name: 压缩（仅 tag）
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          Compress-Archive -Path package\* -DestinationPath "SchoolClock-${{ github.ref_name }}-win64.zip" -Force
+          Get-Item "SchoolClock-*-win64.zip" | Select-Object Name, Length
+
+      - name: 发布 Release（仅 tag）
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: SchoolClock-*-win64.zip
+          generate_release_notes: true
