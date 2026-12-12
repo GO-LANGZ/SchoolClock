@@ -13,7 +13,9 @@ class QNetworkReply;
 // ─────────────────────────────────────────────────────────────────────────────
 // 检查更新（“关于”页）
 //
-// 1. 检查：GitHub API 取仓库最新的正式 Release（GO-LANGZ/SchoolClock），tag（v2.2.0）与本程序版本比较
+// 1. 检查：GitHub API 取仓库最新的正式 Release（GO-LANGZ/SchoolClock），tag（v2.2.0）与本程序版本比较。
+//    API 限流（未登录每个 IP 每小时 60 次）或连不上时改走网页：github.com/…/releases/latest 跳转到最新版本页，
+//    安装包按固定的地址规则下载，更新说明取那个版本的 CHANGELOG.md
 // 2. 下载：Release 里的 SchoolClock-vX.Y.Z-win64.zip（CI 打的包：exe + Qt 运行库），边下边算 SHA-256，
 //    与 GitHub 给出的摘要、大小核对
 // 3. 安装：解出包里的文件，只替换“包里有、而且内容不同”的文件——课程表（包里本来就没有）、日志、
@@ -46,6 +48,8 @@ public:
 
     // a 比 b 新（"2.2.0" / "v2.1.5" 均可）
     static bool isNewer(const QString &a, const QString &b);
+    // CHANGELOG.md 里 “## <tag>” 那一节的正文
+    static QString changelogSection(const QString &markdown, const QString &tag);
     // Release 说明（Markdown）→ 纯文本（列表项一项一行）
     static QString plainNotes(const QString &markdown);
     // 启动时调用：删除上次更新留下的 *.old-update 文件
@@ -63,6 +67,10 @@ private:
     void fail(const QString &message);
     void onCheckFinished();
     void onDownloadFinished();
+    void checkWeb(); // API 用不了（限流 / 连不上）时：走网页 releases/latest 的跳转找最新版本
+    void onWebFinished();
+    QString webBase() const;
+    QString rawBase() const;
     void install();
     QString apiUrl() const;
 
@@ -71,6 +79,8 @@ private:
     State m_state = Idle;
     QString m_latest, m_notes, m_error;
     QString m_assetUrl, m_assetName, m_digest;
+    QString m_apiError;
+    bool m_rateLimited = false;
     qint64 m_assetSize = 0;
     qint64 m_received = 0, m_total = 0;
     QFile m_file;

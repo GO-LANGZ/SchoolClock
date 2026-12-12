@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 # 版本号只在这里改：关于页、exe 文件属性、日志、天气请求的 User-Agent 都取它
-project(SchoolClock VERSION 2.2.0 LANGUAGES CXX)
+project(SchoolClock VERSION 2.2.5 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

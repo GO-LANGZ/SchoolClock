@@ -1,0 +1,16 @@
+# 源码与文档一律 LF（Windows 上的编辑器 / 脚本写成 CRLF 时，提交时自动转回）
+*.cpp text eol=lf
+*.h text eol=lf
+*.txt text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.in text eol=lf
+*.svg text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+*.png binary
+*.ico binary
+*.docx binary
+# 第三方源码与课程表 CSV 保持原样
+third_party/** -text
+*.csv -text

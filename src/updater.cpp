@@ -90,6 +90,26 @@ bool isProtected(const QString &rel)
            || name.contains(QStringLiteral("课程表")) || lower.contains(QLatin1String(kOldSuffix));
 }
 
+// zip 里每个文件都带 CRC-32：解出来的数据逐个核对（走网页下载时没有 SHA-256 可比，这是唯一的完整性校验）
+quint32 crc32(const QByteArray &data)
+{
+    static quint32 table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (quint32 i = 0; i < 256; ++i) {
+            quint32 c = i;
+            for (int k = 0; k < 8; ++k)
+                c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        ready = true;
+    }
+    quint32 c = 0xFFFFFFFFu;
+    for (const char ch : data)
+        c = table[(c ^ quint8(ch)) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFu;
+}
+
 bool sameContent(const QString &path, const QByteArray &data)
 {
     QFile f(path);
@@ -143,6 +163,43 @@ QString Updater::apiUrl() const
     return QStringLiteral("https://api.github.com/repos/%1/releases/latest").arg(QLatin1String(kRepo));
 }
 
+QString Updater::webBase() const
+{
+#ifdef SCHOOLCLOCK_UPDATE_TEST
+    const QByteArray url = qgetenv("SCHOOLCLOCK_UPDATE_WEB");
+    if (!url.isEmpty())
+        return QString::fromUtf8(url);
+#endif
+    return QStringLiteral("https://github.com/%1").arg(QLatin1String(kRepo));
+}
+
+QString Updater::rawBase() const
+{
+#ifdef SCHOOLCLOCK_UPDATE_TEST
+    const QByteArray url = qgetenv("SCHOOLCLOCK_UPDATE_RAW");
+    if (!url.isEmpty())
+        return QString::fromUtf8(url);
+#endif
+    return QStringLiteral("https://raw.githubusercontent.com/%1").arg(QLatin1String(kRepo));
+}
+
+QString Updater::changelogSection(const QString &markdown, const QString &tag)
+{
+    QStringList out;
+    bool in = false;
+    for (const QString &line : markdown.split(QRegularExpression(QStringLiteral("\r?\n")))) {
+        if (line.startsWith(QStringLiteral("## "))) {
+            if (in)
+                break;
+            in = line.mid(3).startsWith(tag);
+            continue;
+        }
+        if (in)
+            out << line;
+    }
+    return out.join(u'\n').trimmed();
+}
+
 bool Updater::isNewer(const QString &a, const QString &b)
 {
     const QVersionNumber va = parseVersion(a), vb = parseVersion(b);
@@ -171,6 +228,8 @@ void Updater::check()
     if (m_state == Checking || m_state == Downloading || m_state == Installing || m_state == Restarting)
         return;
     m_error.clear();
+    m_apiError.clear();
+    m_rateLimited = false;
     QNetworkRequest req{QUrl(apiUrl())};
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("SchoolClock/%1").arg(currentVersion()));
     req.setRawHeader("Accept", "application/vnd.github+json");
@@ -192,12 +251,18 @@ void Updater::onCheckFinished()
     const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const QByteArray body = reply->readAll();
     if (reply->error() != QNetworkReply::NoError) {
-        if (http == 404)
+        if (http == 404) {
             fail(TR("仓库里还没有发布任何版本"));
-        else if (http == 403 || http == 429)
-            fail(TR("GitHub 暂时拒绝了请求（访问太频繁），请稍后再试"));
-        else
-            fail(TR("连不上 GitHub：%1").arg(reply->errorString()));
+            return;
+        }
+        // API 不可用：未登录的 API 每个 IP 每小时只给 60 次（学校里很多电脑共用一个出口 IP，很容易用完），
+        // 或者只是 API 域名连不上——改走网页：releases/latest 会跳转到最新版本的页面
+        m_rateLimited = http == 403 || http == 429;
+        m_apiError = reply->errorString();
+        Log::info("update", QStringLiteral("GitHub API unavailable (HTTP %1: %2); falling back to the release page")
+                                .arg(http)
+                                .arg(m_apiError));
+        checkWeb();
         return;
     }
     const QJsonObject o = QJsonDocument::fromJson(body).object();
@@ -239,6 +304,70 @@ void Updater::onCheckFinished()
     }
     setState(Available);
     emit updateAvailable();
+}
+
+void Updater::checkWeb()
+{
+    QNetworkRequest req{QUrl(webBase() + QStringLiteral("/releases/latest"))};
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("SchoolClock/%1").arg(currentVersion()));
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setTransferTimeout(20000);
+    m_reply = m_nam->head(req);
+    connect(m_reply, &QNetworkReply::finished, this, &Updater::onWebFinished);
+    Log::info("update", QStringLiteral("checking %1").arg(req.url().toString()));
+}
+
+void Updater::onWebFinished()
+{
+    QNetworkReply *reply = m_reply;
+    if (!reply)
+        return;
+    reply->deleteLater();
+    m_reply = nullptr;
+    // 跟随跳转后的地址：…/releases/tag/v2.2.5
+    const QString path = reply->url().path();
+    const int at = path.lastIndexOf(QStringLiteral("/releases/tag/"));
+    const QString tag = at >= 0 ? QUrl::fromPercentEncoding(path.mid(at + 14).toUtf8()) : QString();
+    if (reply->error() != QNetworkReply::NoError || tag.isEmpty() || parseVersion(tag).isNull()) {
+        const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        Log::warning("update", QStringLiteral("release page failed (HTTP %1, %2, url %3)")
+                                   .arg(http)
+                                   .arg(reply->errorString(), reply->url().toString()));
+        if (m_rateLimited)
+            fail(TR("GitHub 暂时拒绝了请求（访问太频繁），请稍后再试"));
+        else
+            fail(TR("连不上 GitHub：%1").arg(reply->error() != QNetworkReply::NoError ? reply->errorString() : m_apiError));
+        return;
+    }
+    m_latest = parseVersion(tag).toString();
+    m_notes.clear();
+    m_assetName = QStringLiteral("SchoolClock-%1-win64.zip").arg(tag);
+    m_assetUrl = webBase() + QStringLiteral("/releases/download/%1/%2").arg(tag, m_assetName);
+    m_assetSize = 0; // 网页上拿不到大小与摘要：靠下载的完整性（Content-Length）与 zip 自身的校验
+    m_digest.clear();
+    Log::info("update", QStringLiteral("latest release %1 via release page (current %2)").arg(m_latest, currentVersion()));
+    if (!isNewer(m_latest, currentVersion())) {
+        setState(UpToDate);
+        return;
+    }
+    // 更新说明：取那个版本的 CHANGELOG.md 里对应的一节（取不到也不影响更新）
+    QNetworkRequest req{QUrl(rawBase() + QStringLiteral("/%1/CHANGELOG.md").arg(tag))};
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("SchoolClock/%1").arg(currentVersion()));
+    req.setTransferTimeout(15000);
+    m_reply = m_nam->get(req);
+    connect(m_reply, &QNetworkReply::finished, this, [this, tag] {
+        QNetworkReply *r = m_reply;
+        if (!r)
+            return;
+        r->deleteLater();
+        m_reply = nullptr;
+        if (r->error() == QNetworkReply::NoError)
+            m_notes = plainNotes(changelogSection(QString::fromUtf8(r->readAll()), tag));
+        else
+            Log::info("update", QStringLiteral("release notes unavailable: %1").arg(r->errorString()));
+        setState(Available);
+        emit updateAvailable();
+    });
 }
 
 void Updater::download()
@@ -372,7 +501,7 @@ QString Updater::installZip(const QString &zipPath, const QString &appDir, const
         if (rel.compare(QStringLiteral("SchoolClock.exe"), Qt::CaseInsensitive) == 0)
             rel = exeName;
         const QByteArray data = zip.fileData(p);
-        if (data.size() != e.size)
+        if (data.size() != e.size || crc32(data) != e.crc)
             return TR("安装包里的 %1 读取失败（可能已损坏）").arg(rel);
         const QString dest = QDir(appDir).filePath(rel);
         if (sameContent(dest, data)) {
