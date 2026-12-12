@@ -92,9 +92,27 @@ jobs:
           Compress-Archive -Path package\* -DestinationPath "SchoolClock-${{ github.ref_name }}-win64.zip" -Force
           Get-Item "SchoolClock-*-win64.zip" | Select-Object Name, Length
 
+      - name: 取本版本的更新说明（仅 tag）
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          # CHANGELOG.md 里 “## <tag>” 开头的那一节（到下一个 “## ” 为止）就是这一版的 Release 说明；
+          # 程序“检查更新”询问是否下载时显示的也是它
+          awk -v tag="${{ github.ref_name }}" '
+            index($0, "## " tag) == 1 { f = 1; next }
+            /^## / { if (f) exit }
+            f
+          ' CHANGELOG.md > release_notes.md
+          if [ ! -s release_notes.md ]; then
+            echo "::warning::CHANGELOG.md 里没有 ${{ github.ref_name }} 这一节"
+            echo "SchoolClock ${{ github.ref_name }}" > release_notes.md
+          fi
+          cat release_notes.md
+
       - name: 发布 Release（仅 tag）
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: SchoolClock ${{ github.ref_name }}
+          body_path: release_notes.md
           files: SchoolClock-*-win64.zip
-          generate_release_notes: true

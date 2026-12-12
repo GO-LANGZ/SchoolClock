@@ -36,6 +36,7 @@
 #include "flags.h"
 #include "glass_calendar.h"
 #include "highpriority.h"
+#include "icon_egg.h"
 #include "liquid_lens.h"
 #include "logger.h"
 #include "particle_exit.h"
@@ -43,6 +44,7 @@
 #include "schedule_editor.h"
 #include "scheduleswap.h"
 #include "timesync.h"
+#include "updater.h"
 #include "weather.h"
 
 #ifdef Q_OS_WIN
@@ -288,8 +290,9 @@ const QStringList &fontFamilyList()
 class ConfirmDialog : public GlassDialog
 {
 public:
-    ConfirmDialog(QWidget *parent, const QString &title, const QString &text, const QString &okText)
-        : GlassDialog(parent, QSize(420, 220), 26)
+    ConfirmDialog(QWidget *parent, const QString &title, const QString &text, const QString &okText,
+                  const QColor &okColor = QColor(0xFF, 0x3B, 0x30), const QSize &size = QSize(420, 220))
+        : GlassDialog(parent, size, 26)
     {
         setWindowTitle(title);
         auto *layout = new QVBoxLayout(card());
@@ -321,7 +324,8 @@ public:
         buttons->addStretch(1);
         auto *cancel = new GlassButton(TR("取消"), GlassButton::Subtle, card());
         auto *ok = new GlassButton(okText, GlassButton::Primary, card());
-        ok->setColorOverride(QColor(0xFF, 0x3B, 0x30));
+        if (okColor.isValid())
+            ok->setColorOverride(okColor);
         buttons->addWidget(cancel);
         buttons->addSpacing(6);
         buttons->addWidget(ok);
@@ -818,6 +822,11 @@ SettingsDialog::SettingsDialog(QWidget *dragWindow, QWidget *parent)
     auto *cardLayout = new QVBoxLayout(card());
     cardLayout->setContentsMargins(0, 0, 0, 0);
     cardLayout->setSpacing(0);
+    // “关于”页的图标彩蛋与检查更新：状态跨页面重建（切换语言）保留，所以挂在窗口上
+    m_iconEgg = new AboutIconEgg(this);
+    m_updater = new Updater(this);
+    connect(m_updater, &Updater::changed, this, &SettingsDialog::refreshUpdateRow);
+    connect(m_updater, &Updater::updateAvailable, this, &SettingsDialog::promptUpdate, Qt::QueuedConnection);
     buildContent(0); // 默认停留在“启动”
 
     // 数值编辑框“点击框外即提交”：应用级过滤器，所有鼠标按下先过一遍提交
@@ -948,7 +957,10 @@ void SettingsDialog::done(int r)
     // 前沿从关闭按钮那一侧扫向窗口另一端，粒子顺风飘走
     const QPoint origin = m_closeButton ? m_closeButton->mapToGlobal(m_closeButton->rect().center())
                                         : card()->mapToGlobal(card()->rect().topRight());
-    ParticleDissolve::run({this}, origin, nullptr, 2.0);
+    QList<QWidget *> sources{this};
+    if (QWidget *falling = m_iconEgg ? m_iconEgg->fallingWindow() : nullptr)
+        sources << falling; // 掉出去的图标一起化作粒子
+    ParticleDissolve::run(sources, origin, nullptr, 2.0);
     QDialog::done(r); // 跳过玻璃窗的果冻收起：画面已交给粒子
 }
 
@@ -2339,15 +2351,10 @@ QWidget *SettingsDialog::buildAboutPage()
     auto *hero = new GlassGroup(content);
     auto *heroInner = new QWidget(hero);
     auto *heroLayout = new QHBoxLayout(heroInner);
-    heroLayout->setContentsMargins(18, 16, 18, 16);
-    heroLayout->setSpacing(16);
-    auto *icon = new QLabel(heroInner);
-    {
-        const qreal dpr = devicePixelRatioF();
-        QPixmap pm = QIcon(QStringLiteral(":/assets/icon/app_256.png")).pixmap(QSize(76, 76), dpr);
-        icon->setPixmap(pm);
-        icon->setFixedSize(76, 76);
-    }
+    // 图标控件四周带一圈形变余量（EggIcon::kMargin*）：边距相应收小，图标仍在原位
+    heroLayout->setContentsMargins(18 - EggIcon::kMarginX, 16 - EggIcon::kMarginTop, 18, 16 - EggIcon::kMarginBottom);
+    heroLayout->setSpacing(16 - EggIcon::kMarginX);
+    auto *icon = new EggIcon(m_iconEgg, heroInner); // 点它：果冻塌陷；点满 7 下会掉下去
     heroLayout->addWidget(icon, 0, Qt::AlignTop);
     auto *heroText = new QVBoxLayout;
     heroText->setSpacing(4);
@@ -2367,7 +2374,11 @@ QWidget *SettingsDialog::buildAboutPage()
     heroText->addSpacing(2);
     heroText->addWidget(version);
     heroText->addStretch(1);
-    heroLayout->addLayout(heroText, 1);
+    heroLayout->addSpacing(0);
+    auto *heroTextBox = new QWidget(heroInner);
+    heroTextBox->setLayout(heroText);
+    heroTextBox->setContentsMargins(0, EggIcon::kMarginTop, 0, 0);
+    heroLayout->addWidget(heroTextBox, 1);
     hero->addRow(heroInner);
     rows->addWidget(hero);
     rows->addSpacing(12);
@@ -2383,6 +2394,39 @@ QWidget *SettingsDialog::buildAboutPage()
     descGroup->addRow(desc);
     rows->addWidget(descGroup);
     rows->addSpacing(18);
+
+    // 检查更新：对比 GitHub 上的最新发布版本，有新版本时询问是否下载；下载完自动替换程序文件并重启
+    auto *updateGroup = new GlassGroup(content);
+    RowParts updateRow = makeRow(updateGroup, TR("检查更新"), QString());
+    m_updateDesc = updateRow.desc;
+    m_updateButton = new GlassButton(TR("检查更新"), GlassButton::Ghost, updateRow.row);
+    m_updateButton->setGlyph(GlassGlyphs::refresh());
+    connect(m_updateButton, &QPushButton::clicked, this, [this] {
+        switch (m_updater->state()) {
+        case Updater::Available:
+            promptUpdate();
+            break;
+        case Updater::Downloading:
+            m_updater->cancel();
+            break;
+        case Updater::Failed:
+            if (!m_updater->latestVersion().isEmpty() && Updater::isNewer(m_updater->latestVersion(), m_updater->currentVersion())) {
+                m_updater->download(); // 下载 / 安装失败后：重试下载
+                break;
+            }
+            m_updater->check();
+            break;
+        default:
+            m_updater->check();
+            break;
+        }
+    });
+    updateRow.layout->addWidget(m_updateButton, 0, Qt::AlignVCenter);
+    updateGroup->addRow(updateRow.row);
+    rows->addWidget(makeSectionHeader(content, TR("更新")));
+    rows->addWidget(updateGroup);
+    rows->addSpacing(18);
+    refreshUpdateRow();
 
     // 程序文件夹：schedule.csv 等外部文件都放在这里
     auto *infoGroup = new GlassGroup(content);
@@ -2424,6 +2468,113 @@ QWidget *SettingsDialog::buildAboutPage()
     rows->addStretch(1);
     outer->addWidget(makeScroll(page, content), 1);
     return page;
+}
+
+// “检查更新”一行：说明文字与按钮跟随更新器的状态
+void SettingsDialog::refreshUpdateRow()
+{
+    if (!m_updateDesc || !m_updateButton || !m_updater)
+        return;
+    const Updater::State st = m_updater->state();
+    const QString cur = m_updater->currentVersion();
+    QString desc;
+    QString button = TR("检查更新");
+    GlassButton::Kind kind = GlassButton::Ghost;
+    bool busy = false, enabled = true;
+    switch (st) {
+    case Updater::Idle:
+        desc = TR("当前版本 %1，从 GitHub 检查有没有新版本").arg(cur);
+        break;
+    case Updater::Checking:
+        desc = TR("正在连接 GitHub…");
+        busy = true;
+        enabled = false;
+        break;
+    case Updater::UpToDate:
+        desc = TR("已是最新版本（%1）").arg(cur);
+        break;
+    case Updater::Available:
+        desc = TR("发现新版本 %1（当前 %2）").arg(m_updater->latestVersion(), cur);
+        button = TR("下载更新");
+        kind = GlassButton::Primary;
+        break;
+    case Updater::Downloading: {
+        const double mb = 1024.0 * 1024.0;
+        const qint64 total = m_updater->total();
+        const int percent = total > 0 ? int(m_updater->received() * 100 / total) : 0;
+        desc = total > 0 ? TR("正在下载 %1 · %2%（%3 / %4 MB）")
+                               .arg(m_updater->latestVersion())
+                               .arg(percent)
+                               .arg(m_updater->received() / mb, 0, 'f', 1)
+                               .arg(total / mb, 0, 'f', 1)
+                         : TR("正在下载 %1…").arg(m_updater->latestVersion());
+        button = TR("取消");
+        kind = GlassButton::Subtle;
+        break;
+    }
+    case Updater::Installing:
+        desc = TR("正在安装 %1…（课程表等你的文件不会被替换）").arg(m_updater->latestVersion());
+        busy = true;
+        enabled = false;
+        break;
+    case Updater::Restarting:
+        desc = TR("已更新到 %1，正在重新启动…").arg(m_updater->latestVersion());
+        kind = GlassButton::Success;
+        button = TR("完成");
+        enabled = false;
+        break;
+    case Updater::Failed:
+        desc = m_updater->errorText();
+        button = TR("重试");
+        break;
+    }
+    m_updateDesc->setText(desc);
+    if (m_updateButton->text() != button)
+        m_updateButton->setText(button);
+    if (m_updateButton->kind() != kind)
+        m_updateButton->setKind(kind);
+    if (m_updateButton->isBusy() != busy)
+        m_updateButton->setBusy(busy);
+    m_updateButton->setEnabled(enabled);
+    // 状态变化时的顶部提示（下载进度这类高频变化不弹）
+    if (st != m_lastUpdateState) {
+        if (st == Updater::UpToDate)
+            showToast(TR("已是最新版本"));
+        else if (st == Updater::Failed)
+            showToast(TR("更新失败"), true);
+        else if (st == Updater::Restarting)
+            showToast(TR("更新完成，正在重新启动"));
+        m_lastUpdateState = st;
+    }
+}
+
+// 检查到新版本：询问是否下载（附上这一版的更新说明）
+void SettingsDialog::promptUpdate()
+{
+    if (m_updatePromptOpen || !m_updater || m_updater->state() != Updater::Available)
+        return;
+    m_updatePromptOpen = true;
+    // 更新说明最多约 520 字，窗口高度按正文实际折行数估算（宽 500 的窗口正文约 440px 宽）
+    QString notes = m_updater->releaseNotes();
+    if (notes.size() > 520)
+        notes = notes.left(520).trimmed() + QStringLiteral("…");
+    QString text = TR("发现新版本 %1（当前 %2）。是否下载并更新？下载完成后会自动替换程序文件并重新启动；"
+                      "课程表、日志等你自己的文件保持不变。")
+                       .arg(m_updater->latestVersion(), m_updater->currentVersion());
+    if (!notes.isEmpty())
+        text += QStringLiteral("\n\n") + TR("更新内容：") + QStringLiteral("\n") + notes;
+    QFont bodyFont = font();
+    bodyFont.setPixelSize(14);
+    const QFontMetrics fm(bodyFont);
+    int lines = 0;
+    for (const QString &para : text.split(u'\n'))
+        lines += std::max(1, int(std::ceil(fm.horizontalAdvance(para) / 430.0)));
+    const int height = std::clamp(140 + lines * fm.lineSpacing(), 220, 640);
+    ConfirmDialog dialog(this, TR("发现新版本"), text, TR("下载并更新"), QColor(), QSize(500, height));
+    const bool yes = dialog.exec() == QDialog::Accepted;
+    m_updatePromptOpen = false;
+    if (yes && m_updater->state() == Updater::Available)
+        m_updater->download();
 }
 
 void SettingsDialog::addReloader(int section, std::function<void()> reload)

@@ -12,6 +12,7 @@
 
 #include "appsettings.h"
 #include "logger.h"
+#include "updater.h"
 
 #include "i18n.h" // 最后包含：TR 宏不影响任何其他头文件
 
@@ -24,6 +25,11 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("SchoolClock"));
     QApplication::setApplicationVersion(QStringLiteral(SCHOOLCLOCK_VERSION));
+#ifdef SCHOOLCLOCK_UPDATE_TEST
+    // 自检构建：设置与单实例锁改用独立的键 / 文件，不碰正式安装
+    if (!qEnvironmentVariableIsEmpty("SCHOOLCLOCK_TEST_SETTINGS"))
+        AppSettings::setSettingsKeyForTesting(qEnvironmentVariable("SCHOOLCLOCK_TEST_SETTINGS"));
+#endif
     // 日志最先打开（之后的设置迁移、启动过程都记得下来）；旧版设置一次性迁移到新键
     Log::init();
     AppSettings::migrate();
@@ -40,16 +46,26 @@ int main(int argc, char *argv[])
 
     // 单实例保护：锁文件放 TEMP；已存在实例（含僵尸锁）时提示并退出。
     // removeStaleLockFile 清理崩溃残留的锁，无需手动善后
-    const QString lockPath =
-        QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-            .filePath(QStringLiteral("SchoolClockTest.lock"));
+    QString lockName = QStringLiteral("SchoolClockTest.lock");
+#ifdef SCHOOLCLOCK_UPDATE_TEST
+    if (!qEnvironmentVariableIsEmpty("SCHOOLCLOCK_TEST_LOCK"))
+        lockName = qEnvironmentVariable("SCHOOLCLOCK_TEST_LOCK");
+#endif
+    const QString lockPath = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath(lockName);
     QLockFile lock(lockPath);
-    if (!lock.tryLock(100)) {
+    // 刚自动更新完由旧版本拉起：旧进程还在退出途中，多等它一会儿放开锁
+    const bool afterUpdate = QCoreApplication::arguments().contains(QStringLiteral("--after-update"));
+    if (!lock.tryLock(afterUpdate ? 20000 : 100)) {
         Log::info("app", QStringLiteral("another instance is already running; exiting"));
         QMessageBox::information(nullptr, QStringLiteral("SchoolClock"), TR("时钟已在运行。"));
         Log::shutdown();
         return 0;
     }
+
+    // 上次更新时改名留下的旧 exe / DLL（当时正被占用）：现在可以删了
+    Updater::cleanupAfterUpdate();
+    if (afterUpdate)
+        Log::info("app", QStringLiteral("started after update to %1").arg(QCoreApplication::applicationVersion()));
 
     if (QScreen *scr = QGuiApplication::primaryScreen())
         Log::info("app", QStringLiteral("start: %1 %2, screen %3x%4 @%5, language %6")
@@ -61,6 +77,24 @@ int main(int argc, char *argv[])
     int rc = 0;
     {
         SchoolClock clock;
+#ifdef SCHOOLCLOCK_UPDATE_TEST
+        // 自检：不经界面走一遍 检查 → 下载 → 安装 → 重启
+        Updater *selfTest = nullptr;
+        if (QCoreApplication::arguments().contains(QStringLiteral("--selftest-update"))) {
+            selfTest = new Updater(&app);
+            QObject::connect(selfTest, &Updater::updateAvailable, selfTest, [selfTest] { selfTest->download(); });
+            QObject::connect(selfTest, &Updater::changed, selfTest, [selfTest] {
+                Log::info("selftest", QStringLiteral("state %1 %2/%3 %4")
+                                          .arg(int(selfTest->state()))
+                                          .arg(selfTest->received())
+                                          .arg(selfTest->total())
+                                          .arg(selfTest->errorText()));
+                if (selfTest->state() == Updater::Failed || selfTest->state() == Updater::UpToDate)
+                    QCoreApplication::exit(3);
+            });
+            selfTest->check();
+        }
+#endif
         rc = app.exec();
     }
     Log::info("app", QStringLiteral("exit (%1)").arg(rc));

@@ -1,13 +1,19 @@
 cmake_minimum_required(VERSION 3.21)
 
 # 版本号只在这里改：关于页、exe 文件属性、日志、天气请求的 User-Agent 都取它
-project(SchoolClock VERSION 2.1.0 LANGUAGES CXX)
+project(SchoolClock VERSION 2.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Network Svg Widgets)
+# 自动更新解压 zip 用 Qt 自带的 QZipReader（QtCore 私有 API；CI 与本机是同一版 Qt 6.10.1）
+set(QT_NO_PRIVATE_MODULE_WARNING ON)
+find_package(Qt6 REQUIRED COMPONENTS CorePrivate)
+
+# 只给自检用的构建打开：允许用环境变量把“检查更新”指向本地模拟服务器、假装成旧版本
+option(SCHOOLCLOCK_UPDATE_TEST "Allow SCHOOLCLOCK_UPDATE_API / SCHOOLCLOCK_FAKE_VERSION overrides" OFF)
 
 add_subdirectory(third_party/tyme)
 
@@ -64,6 +70,10 @@ qt_add_executable(SchoolClock WIN32
     src/particle_exit.cpp
     src/particle_burst.h
     src/particle_burst.cpp
+    src/icon_egg.h
+    src/icon_egg.cpp
+    src/updater.h
+    src/updater.cpp
 )
 
 # move.png、chevron（调休下拉箭头）、程序图标内嵌进可执行文件，避免构建时复制文件
@@ -85,8 +95,11 @@ qt_add_resources(SchoolClock "assets"
            assets/icon/app_256.png
 )
 
-target_link_libraries(SchoolClock PRIVATE Qt6::Network Qt6::Svg Qt6::Widgets tyme)
+target_link_libraries(SchoolClock PRIVATE Qt6::Network Qt6::Svg Qt6::Widgets Qt6::CorePrivate tyme)
 target_compile_definitions(SchoolClock PRIVATE SCHOOLCLOCK_VERSION="${PROJECT_VERSION}")
+if(SCHOOLCLOCK_UPDATE_TEST)
+    target_compile_definitions(SchoolClock PRIVATE SCHOOLCLOCK_UPDATE_TEST)
+endif()
 
 if(WIN32)
     # 设置窗口的实时玻璃：DXGI 桌面复制（取帧线程）

@@ -16,6 +16,8 @@ class QLabel;
 class QLineEdit;
 class QStackedWidget;
 class QVBoxLayout;
+class AboutIconEgg;
+class Updater;
 
 // 设置界面：液态玻璃无边框窗——左侧导航（果冻胶囊）+ 右侧设置页
 // 页序：启动 / 时间 / 外观 / 液态玻璃 / 文字 / 透明度 / 课程表 / 倒计时 / 日志 / 重置 / 关于
@@ -108,6 +110,8 @@ private:
     // 添加/修改共用的玻璃输入对话框；确定且名称非空返回 true
     bool editCountdownDialog(const QString &title, QString &name, QDate &date);
     void watchBlockedClick();
+    void refreshUpdateRow(); // “检查更新”一行跟随更新器状态
+    void promptUpdate();     // 发现新版本：询问是否下载
     void showToast(const QString &text = QString(), bool error = false); // 空 = “修改成功”（当前语言）
     // 数值编辑框提交（回车 / 失焦 / 点击框外任意位置）
     void commitRateEdit();
@@ -153,6 +157,13 @@ private:
     std::function<void(int)> m_opacityPreview;
     std::function<void()> m_languageChanged;
     std::function<void(const AppSettings::GlassParams &)> m_glassPreview;
+
+    AboutIconEgg *m_iconEgg = nullptr; // “关于”页图标彩蛋（跨页面重建保留）
+    Updater *m_updater = nullptr;
+    QPointer<QLabel> m_updateDesc;
+    QPointer<GlassButton> m_updateButton;
+    int m_lastUpdateState = -1;
+    bool m_updatePromptOpen = false;
 
     QTimer m_clickWatch;
     bool m_mouseWasDown = false;
